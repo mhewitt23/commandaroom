@@ -2,7 +2,9 @@
 
    Loads Google Analytics and the Meta pixel and reports four moments: a page view, a click on a
    pre-order button, a purchase (counted on the welcome page), and a sent application.
-   No form answers are ever passed to either service.
+   No form answers are ever passed to either service. To make sure of that, the two pages that have
+   a form never load Meta's own script: they tell Meta about each moment with a plain image request,
+   which carries the name of the moment and the page address and nothing else.
 
    The two IDs below are public identifiers that any visitor can read in the page source. They are
    not secrets.
@@ -28,9 +30,15 @@
     'Arctic/Longyearbyen', 'Africa/Ceuta', 'Asia/Nicosia', 'Asia/Famagusta'
   ];
 
+  var META_EVENT_ADDRESS = 'https://www.facebook.com/tr';
+  // Meta's script can read names, emails, and phone numbers out of form fields when the pixel's
+  // "automatic advanced matching" setting is on. These pages have a form, so they never load it.
+  var PAGES_WITH_A_FORM = ['apply', 'welcome'];
+
   var thisScript = document.currentScript;
   var pageKind = thisScript ? thisScript.getAttribute('data-page') : '';
-  var running = { google: false, meta: false };
+  // meta is '' while off, 'script' where Meta's script is loaded, and 'image' on pages with a form.
+  var running = { google: false, meta: '' };
 
   function logWarning(message, err) {
     if (window.console && window.console.warn) { window.console.warn('tracking: ' + message, err || ''); }
@@ -71,7 +79,26 @@
     running.google = true;
   }
 
+  // Tell Meta about one moment without its script: the moment's name, this page's address with no
+  // query string, and for a purchase the amount.
+  function sendMetaImage(eventName, details) {
+    var address = META_EVENT_ADDRESS + '?id=' + META_PIXEL_ID + '&ev=' + encodeURIComponent(eventName) +
+      '&dl=' + encodeURIComponent(window.location.origin + window.location.pathname) + '&noscript=1';
+    if (details && details.value) {
+      address += '&cd[value]=' + encodeURIComponent(details.value) + '&cd[currency]=' + encodeURIComponent(details.currency);
+    }
+    if (details && details.content_name) { address += '&cd[content_name]=' + encodeURIComponent(details.content_name); }
+    var image = new Image(1, 1);
+    image.onerror = function () { logWarning('Meta did not take the ' + eventName + ' moment'); };
+    image.src = address;
+  }
+
   function startMetaPixel() {
+    if (PAGES_WITH_A_FORM.indexOf(pageKind) !== -1) {
+      running.meta = 'image';
+      sendMetaImage('PageView');
+      return;
+    }
     if (!window.fbq) {
       var pixel = window.fbq = function () {
         if (pixel.callMethod) { pixel.callMethod.apply(pixel, arguments); } else { pixel.queue.push(arguments); }
@@ -83,17 +110,18 @@
       pixel.queue = [];
       loadOutsideScript('https://connect.facebook.net/en_US/fbevents.js', 'the Meta pixel');
     }
-    // autoConfig off: the pixel reports only what this file sends, never button text or form fields.
+    // autoConfig off: the pixel reports only what this file sends, not button text or page details.
     window.fbq('set', 'autoConfig', false, META_PIXEL_ID);
     window.fbq('init', META_PIXEL_ID);
     window.fbq('track', 'PageView');
-    running.meta = true;
+    running.meta = 'script';
   }
 
   function report(googleEvent, metaEvent, googleDetails, metaDetails) {
     try {
       if (running.google) { window.gtag('event', googleEvent, googleDetails); }
-      if (running.meta) { window.fbq('track', metaEvent, metaDetails); }
+      if (running.meta === 'script') { window.fbq('track', metaEvent, metaDetails); }
+      if (running.meta === 'image') { sendMetaImage(metaEvent, metaDetails); }
     } catch (err) {
       logWarning('could not report ' + googleEvent, err);
     }
